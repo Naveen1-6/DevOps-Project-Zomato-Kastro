@@ -1,0 +1,70 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_REGISTRY      = "docker.io/your-dockerhub-username"   // e.g. docker.io/naveen1-6
+        DOCKER_CREDENTIALSID = "dockerhub-credentials"               // Jenkins credentials ID for DockerHub
+        IMAGE_NAME           = "zomato-kastro-app"
+        IMAGE_TAG            = "${env.BRANCH_NAME}-${env.BUILD_NUMBER}"
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                sh 'npm install'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh "docker build -t ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ."
+            }
+        }
+
+        stage('Push Docker Image') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: "${DOCKER_CREDENTIALSID}", usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
+                    sh """
+                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin ${DOCKER_REGISTRY}
+                        docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+                    """
+                    script {
+                        if (env.BRANCH_NAME == "main" || env.BRANCH_NAME == "master") {
+                            sh """
+                                docker tag ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest
+                                docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest
+                            """
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy to Docker Swarm') {
+            steps {
+                script {
+                    sh """
+                        docker service update --image ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME} || \
+                        docker service create --name ${IMAGE_NAME} --publish 3000:3000 ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+                    """
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Successfully built, pushed, and deployed ${IMAGE_NAME}:${IMAGE_TAG}"
+        }
+        failure {
+            echo "❌ Build/Push/Deploy failed."
+        }
+    }
+}
+
