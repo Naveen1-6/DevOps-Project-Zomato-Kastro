@@ -1,0 +1,68 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_REGISTRY = "docker.io/your-dockerhub-username"   // e.g. docker.io/naveen1-6
+        DOCKER_CREDENTIALS_ID = "dockerhub-credentials"         // Jenkins credentials for DockerHub
+        IMAGE_NAME = "zomato-kastro-app"
+        GIT_BRANCH = "${env.BRANCH_NAME}"
+        IMAGE_TAG = "${env.BRANCH_NAME}-${env.BUILD_NUMBER}"
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Install & Test') {
+            steps {
+                sh 'npm install'
+                // If you have tests, uncomment:
+                // sh 'npm test'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    sh "docker build -t ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ."
+                }
+            }
+        }
+
+        stage('Push Docker Image') {
+            steps {
+                script {
+                    withCredentials([usernamePassword(credentialsId: "${DOCKER_CREDENTIALS_ID}", usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
+                        sh """
+                            echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin ${DOCKER_REGISTRY}
+                            docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+                        """
+
+                        // Push "latest" tag only from main branch
+                        if (GIT_BRANCH == "main" || GIT_BRANCH == "master") {
+                            sh """
+                                docker tag ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest
+                                docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest
+                            """
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy with Docker Swarm') {
+            steps {
+                script {
+                    // Update the running service or create it if it doesn't exist
+                    sh """
+                        docker service update --image ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME} || \
+                        docker service create --name ${IMAGE_NAME} --publish 3000:3000 ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+                    """
+                }
+            }
+        }
+    }
+
